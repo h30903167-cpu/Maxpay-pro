@@ -112,7 +112,7 @@ fun HomeScreen(
     var bannerIndex by remember { mutableIntStateOf(0) }
 
     val bannerHeadlines = listOf(
-        "Instant UPI Native Engine • Zero Login" to "Buy Orders ₹500 to ₹5,000 • 3.5% Base Reward",
+        "MaxPay UPI Native Engine • Live Orders" to "Buy Orders ₹500 to ₹5,000 • 3.5% Base Reward",
         "Invite Friends → +300 IToken Reward" to "Share Team Link + Earn 0.3% Level-1 Commission",
         "Buy ₹5,000 → +210 Bonus IToken" to "Direct 4.2% Yield + Milestone Rewards"
     )

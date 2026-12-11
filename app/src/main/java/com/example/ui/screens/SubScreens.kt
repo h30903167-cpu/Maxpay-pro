@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -475,6 +480,28 @@ fun CustomerServiceScreen(
     onBack: () -> Unit
 ) {
     var activeChannel by remember { mutableStateOf<SupportChannel?>(null) }
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+
+    val openChannel: (SupportChannel) -> Unit = { channel ->
+        val tgUrl = channel.telegramUrl
+        if (!tgUrl.isNullOrBlank()) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(tgUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                try {
+                    uriHandler.openUri(tgUrl)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Unable to open Telegram link: $tgUrl", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            activeChannel = channel
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -497,10 +524,11 @@ fun CustomerServiceScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable { openChannel(channel) }
                             .padding(vertical = 18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Telegram-style sky-blue circular paper-plane icon matching Screenshot 1
+                        // Telegram-style sky-blue circular paper-plane icon
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
@@ -514,7 +542,7 @@ fun CustomerServiceScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
+                                contentDescription = channel.title,
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
@@ -532,13 +560,14 @@ fun CustomerServiceScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = channel.subtitle,
-                                color = MaxTextSecondary,
-                                fontSize = 13.sp
+                                color = if (channel.telegramUrl != null) MaxBluePrimary else MaxTextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (channel.telegramUrl != null) FontWeight.Medium else FontWeight.Normal
                             )
                         }
 
                         Button(
-                            onClick = { activeChannel = channel },
+                            onClick = { openChannel(channel) },
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaxBluePrimary),
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
@@ -591,10 +620,14 @@ fun CustomerServiceScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(msg.text, color = Color.White, fontSize = 13.sp)
+                                        Text(
+                                            text = msg.text,
+                                            color = if (msg.isFromUser) Color.White else MaxTextPrimary,
+                                            fontSize = 13.sp
+                                        )
                                         Text(
                                             text = msg.timestamp,
-                                            color = Color(0x99FFFFFF),
+                                            color = if (msg.isFromUser) Color(0xCCFFFFFF) else MaxTextSecondary,
                                             fontSize = 10.sp,
                                             modifier = Modifier.align(Alignment.End)
                                         )

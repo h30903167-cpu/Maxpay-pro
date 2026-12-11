@@ -127,12 +127,14 @@ fun BuyDetailsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val banks = MaxPayRepository.receivingBankAccounts
-    val initialBankIndex = remember(order.orderNo) {
+    val banks = remember(order.priceInr) {
+        MaxPayRepository.getBanksForOrderAmount(order.priceInr)
+    }
+    val initialBankIndex = remember(order.orderNo, banks) {
         kotlin.math.abs(order.orderNo.hashCode()) % banks.size
     }
-    var selectedBankIndex by remember(order.orderNo) { mutableIntStateOf(initialBankIndex) }
-    val selectedBank = banks[selectedBankIndex]
+    var selectedBankIndex by remember(order.orderNo, banks) { mutableIntStateOf(initialBankIndex) }
+    val selectedBank = banks.getOrElse(selectedBankIndex) { banks.first() }
 
     val activeUpis = upiAccounts.filter { it.isActive }
     var selectedUpiIndex by remember { mutableIntStateOf(0) }
@@ -140,7 +142,7 @@ fun BuyDetailsScreen(
     val activeUpiLabel = if (activeUpi != null) {
         "${activeUpi.partnerName.lowercase(Locale.US)}(${activeUpi.upiId})"
     } else {
-        "upi(903****589@apl)"
+        "UPI app"
     }
 
     // 30-minute live countdown timer matching "00 : 29 : 50 Please pay in time"
@@ -511,7 +513,7 @@ fun BuyDetailsScreen(
         )
     }
 
-    // All 6 Receiving Bank Accounts Switcher Dialog
+    // Eligible Receiving Bank Accounts Switcher Dialog for this order tier
     if (showBankPickerDialog) {
         AlertDialog(
             onDismissRequest = { showBankPickerDialog = false },

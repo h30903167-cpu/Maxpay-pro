@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.content.SharedPreferences
 import com.example.data.local.MarketOrderEntity
 import com.example.data.local.MaxPayDao
 import com.example.data.local.OrderHistoryEntity
@@ -13,18 +14,28 @@ import com.example.data.model.ReceivingBankAccount
 import com.example.data.model.SupportChannel
 import com.example.data.model.TutorialGuide
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONObject
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
+class DuplicatePhoneRegistrationException(
+    val phone: String,
+    message: String = "This phone number ($phone) is already registered. Please log in."
+) : IllegalArgumentException(message)
+
 data class BuyCompletionResult(
     val orderHistory: OrderHistoryEntity,
     val milestoneBonusEarned: Double
 )
 
-class MaxPayRepository(private val dao: MaxPayDao) {
+class MaxPayRepository(
+    private val dao: MaxPayDao,
+    private val accountBackupPrefs: SharedPreferences? = null
+) {
 
     val loggedInUser: Flow<UserAccountEntity?> = dao.observeLoggedInUser()
     val availableOrders: Flow<List<MarketOrderEntity>> = dao.observeAvailableOrders()
@@ -38,18 +49,38 @@ class MaxPayRepository(private val dao: MaxPayDao) {
     fun observeTransferHistory(phone: String): Flow<List<TransferHistoryEntity>> =
         dao.observeTransferHistory(phone)
 
-    suspend fun ensureSeededData(allowAutoLogin: Boolean = true) {
-        val defaultPhone = "9031290589"
-        val existingDefault = dao.getUserByPhone(defaultPhone)
-        if (existingDefault == null) {
-            val demoUser = UserAccountEntity(
-                phone = defaultPhone,
-                password = "123456",
-                agentId = "880889012",
-                rewardRate = 3.5,
-                itokenBalance = 185.84,
+    private fun normalizePhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length > 10) digits.takeLast(10) else digits
+    }
+
+    private fun saveUserToBackup(user: UserAccountEntity) {
+        val prefs = accountBackupPrefs ?: return
+        val json = JSONObject().apply {
+            put("phone", user.phone)
+            put("password", user.password)
+            put("agentId", user.agentId)
+            put("rewardRate", user.rewardRate)
+            put("inviterCode", user.inviterCode)
+            put("inviteCodeSelf", user.inviteCodeSelf)
+            put("savePassword", user.savePassword)
+        }
+        prefs.edit().putString("acct_${user.phone}", json.toString()).apply()
+    }
+
+    private suspend fun restoreUserFromBackupIfMissing(phone: String): UserAccountEntity? {
+        val prefs = accountBackupPrefs ?: return null
+        val raw = prefs.getString("acct_$phone", null) ?: return null
+        return try {
+            val json = JSONObject(raw)
+            val restored = UserAccountEntity(
+                phone = json.optString("phone", phone),
+                password = json.optString("password", ""),
+                agentId = json.optString("agentId", generateRandomAgentId()),
+                rewardRate = json.optDouble("rewardRate", 3.5).coerceAtLeast(3.5),
+                itokenBalance = 0.0,
                 todayProfit = 0.0,
-                totalProfit = 350.84,
+                totalProfit = 0.0,
                 teamCount = 0,
                 totalCommission = 0.0,
                 todayDirectBuy = 0.0,
@@ -59,217 +90,149 @@ class MaxPayRepository(private val dao: MaxPayDao) {
                 minOrderSize = 100,
                 maxOrderSize = 100000,
                 autoSelling = false,
-                savePassword = true,
-                isLoggedIn = allowAutoLogin,
-                inviterCode = "DzuSw3NMN2",
-                inviteCodeSelf = "MTC0ow88"
+                savePassword = json.optBoolean("savePassword", true),
+                isLoggedIn = false,
+                inviterCode = json.optString("inviterCode", ""),
+                inviteCodeSelf = json.optString("inviteCodeSelf", generateRandomInviteCode())
             )
-            dao.insertUser(demoUser)
-            seedUserRecords(defaultPhone)
-        } else {
-            dao.upgradeRewardRate(3.5)
-            if (allowAutoLogin && dao.getLoggedInUser() == null) {
-                val fallbackUser = dao.getLastSavedUser() ?: existingDefault
-                dao.updateUser(fallbackUser.copy(isLoggedIn = true, rewardRate = maxOf(fallbackUser.rewardRate, 3.5)))
-            }
+            dao.insertUser(restored)
+            restored
+        } catch (_: Exception) {
+            null
         }
-
-        rotateLiveMarketOrders()
     }
 
-    private suspend fun seedUserRecords(phone: String) {
-        if (dao.getUpiCount(phone) == 0) {
-            val masked = maskPhone(phone)
-            dao.insertUpiAccount(
-                UpiAccountEntity(
-                    userPhone = phone,
-                    partnerName = "Amazon",
-                    upiId = "$masked@apl",
-                    maskedPhone = masked,
-                    mode = "BUY",
-                    isActive = true,
-                    dailyLimit = 50000,
-                    usedToday = 11200.0
-                )
-            )
-            dao.insertUpiAccount(
-                UpiAccountEntity(
-                    userPhone = phone,
-                    partnerName = "Phonepe",
-                    upiId = "$masked@ybl",
-                    maskedPhone = masked,
-                    mode = "SELL",
-                    isActive = true,
-                    dailyLimit = 100000,
-                    usedToday = 4500.0
-                )
-            )
+    private suspend fun restoreAllBackedUpUsersIfMissing() {
+        val prefs = accountBackupPrefs ?: return
+        val keys = prefs.all.keys.filter { it.startsWith("acct_") }
+        for (key in keys) {
+            val phone = key.removePrefix("acct_")
+            if (phone.length == 10 && dao.getUserByPhone(phone) == null) {
+                restoreUserFromBackupIfMissing(phone)
+            }
         }
+    }
 
-        if (dao.getHistoryCount(phone) == 0) {
-            val cancelledSamples = listOf(
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5908423513082885",
-                    orderType = "BUY_CANCEL",
-                    walletName = "UPI",
-                    priceInr = 500.0,
-                    rewardAmount = 22.50,
-                    itokenAmount = 522.50,
-                    utrNumber = "-",
-                    status = "Cancelled",
-                    timestampText = "2026-09-23 16:30:58",
-                    appliedRateLabel = "Reward 3.5%+5"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5877231392001029",
-                    orderType = "BUY_CANCEL",
-                    walletName = "UPI",
-                    priceInr = 500.0,
-                    rewardAmount = 22.50,
-                    itokenAmount = 522.50,
-                    utrNumber = "-",
-                    status = "Cancelled",
-                    timestampText = "2026-09-18 14:52:35",
-                    appliedRateLabel = "Reward 3.5%+5"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5879943140674565",
-                    orderType = "BUY_CANCEL",
-                    walletName = "UPI",
-                    priceInr = 627.0,
-                    rewardAmount = 21.95,
-                    itokenAmount = 648.95,
-                    utrNumber = "-",
-                    status = "Cancelled",
-                    timestampText = "2026-09-18 14:49:57",
-                    appliedRateLabel = "Reward 3.5%"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5863897840094213",
-                    orderType = "BUY_CANCEL",
-                    walletName = "UPI Plus",
-                    priceInr = 500.0,
-                    rewardAmount = 27.50,
-                    itokenAmount = 527.50,
-                    utrNumber = "-",
-                    status = "Cancelled",
-                    timestampText = "2026-09-15 21:17:51",
-                    appliedRateLabel = "Reward 3.5%+10"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5850840044604421",
-                    orderType = "BUY_CANCEL",
-                    walletName = "UPI",
-                    priceInr = 703.0,
-                    rewardAmount = 29.61,
-                    itokenAmount = 732.61,
-                    utrNumber = "-",
-                    status = "Cancelled",
-                    timestampText = "2026-09-13 15:13:03",
-                    appliedRateLabel = "Reward 3.5%+5"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5910293847561204",
-                    orderType = "BUY_INR",
-                    walletName = "Amazon",
-                    priceInr = 1000.0,
-                    rewardAmount = 45.00,
-                    itokenAmount = 1045.00,
-                    utrNumber = "426789103452",
-                    status = "Completed",
-                    timestampText = "2026-09-25 11:20:14",
-                    appliedRateLabel = "Reward 3.5%+10"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5910293847568890",
-                    orderType = "BUY_INR",
-                    walletName = "PhonePe",
-                    priceInr = 5000.0,
-                    rewardAmount = 210.00,
-                    itokenAmount = 5210.00,
-                    utrNumber = "426811229041",
-                    status = "Completed",
-                    timestampText = "2026-09-24 22:12:08",
-                    appliedRateLabel = "Bonus 4.2% (210+)"
-                ),
-                OrderHistoryEntity(
-                    userPhone = phone,
-                    orderNo = "5910293847560011",
-                    orderType = "SELL_UPI",
-                    walletName = "Phonepe",
-                    priceInr = 850.0,
-                    rewardAmount = 12.75,
-                    itokenAmount = 850.00,
-                    utrNumber = "426700192834",
-                    status = "Settled",
-                    timestampText = "2026-09-24 19:05:40",
-                    appliedRateLabel = "Sell Bonus 1.5%"
-                )
-            )
-            dao.insertOrderHistories(cancelledSamples)
+    suspend fun prepareMarketplaceAndMigrate(
+        deviceAgentId: String = generateRandomAgentId(),
+        deviceInviteCode: String = generateRandomInviteCode(),
+        @Suppress("UNUSED_PARAMETER") cleanupLegacyDemoAccount: Boolean = false
+    ): Boolean {
+        // Restore any backed-up registered accounts first so existing registrations are never lost
+        restoreAllBackedUpUsersIfMissing()
+
+        dao.upgradeRewardRate(3.5)
+        dao.replaceLegacyAgentId(LEGACY_SHARED_AGENT_ID, deviceAgentId)
+        dao.replaceLegacyInviteCode(LEGACY_SHARED_INVITE_CODE, deviceInviteCode)
+        rotateLiveMarketOrders()
+
+        val activeUser = dao.getLoggedInUser()
+        if (activeUser != null) {
+            saveUserToBackup(activeUser)
         }
+        return activeUser != null
+    }
+
+    suspend fun removeDefaultSeededUpis(phone: String = LEGACY_DEMO_PHONE) {
+        val masked = maskPhone(phone)
+        dao.removeSpecificUpiIds("$masked@apl", "$masked@ybl")
+    }
+
+    suspend fun resetAllAmountsToZero() {
+        dao.resetAllUserBalancesToZero()
+        dao.clearAllOrderHistory()
+        dao.clearAllTransferHistory()
+        dao.resetAllUpiUsageToZero()
     }
 
     suspend fun logoutUser() {
         dao.clearAllLoggedIn()
     }
 
-    suspend fun quickEnterDefaultAgent(): UserAccountEntity {
-        val defaultPhone = "9031290589"
-        val target = dao.getLastSavedUser() ?: dao.getUserByPhone(defaultPhone)
-        if (target != null) {
-            dao.clearAllLoggedIn()
-            val updated = target.copy(isLoggedIn = true)
-            dao.updateUser(updated)
-            return updated
+    suspend fun signInAgent(
+        phone: String,
+        password: String,
+        savePassword: Boolean,
+        deviceAgentId: String = generateRandomAgentId(),
+        deviceInviteCode: String = generateRandomInviteCode()
+    ): Result<UserAccountEntity> {
+        val cleanPhone = normalizePhone(phone)
+        if (cleanPhone.length != 10 || !cleanPhone.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("Please enter a valid 10-digit phone number."))
         }
-        ensureSeededData(allowAutoLogin = true)
-        return dao.getLoggedInUser() ?: dao.getUserByPhone(defaultPhone)!!
-    }
-
-    suspend fun signInAgent(phone: String, password: String): Result<UserAccountEntity> {
-        val cleanPhone = phone.trim()
-        if (cleanPhone.length < 10) {
-            return Result.failure(IllegalArgumentException("Enter a valid 10-digit phone number."))
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please enter your password."))
         }
         val user = dao.getUserByPhone(cleanPhone)
-            ?: return Result.failure(IllegalArgumentException("Account not found. Switch to Create Account or tap Quick Login."))
-        if (user.password.isNotEmpty() && user.password != password) {
+            ?: restoreUserFromBackupIfMissing(cleanPhone)
+            ?: return Result.failure(IllegalArgumentException("Account not found. Please register first."))
+        if (user.password != password) {
             return Result.failure(IllegalArgumentException("Incorrect password. Please try again."))
         }
         dao.clearAllLoggedIn()
-        val updated = user.copy(isLoggedIn = true)
+        val safeAgentId = if (user.agentId == LEGACY_SHARED_AGENT_ID || user.agentId.isBlank()) {
+            deviceAgentId
+        } else {
+            user.agentId
+        }
+        val safeInvite = if (user.inviteCodeSelf == LEGACY_SHARED_INVITE_CODE || user.inviteCodeSelf.isBlank()) {
+            deviceInviteCode
+        } else {
+            user.inviteCodeSelf
+        }
+        val updated = user.copy(
+            isLoggedIn = true,
+            savePassword = savePassword,
+            agentId = safeAgentId,
+            inviteCodeSelf = safeInvite,
+            rewardRate = maxOf(user.rewardRate, 3.5)
+        )
         dao.updateUser(updated)
+        saveUserToBackup(updated)
         return Result.success(updated)
     }
 
-    suspend fun registerAgent(phone: String, password: String): Result<UserAccountEntity> {
-        val cleanPhone = phone.trim()
-        if (cleanPhone.length < 10) {
-            return Result.failure(IllegalArgumentException("Enter a valid 10-digit phone number."))
+    suspend fun registerAgent(
+        phone: String,
+        password: String,
+        confirmPassword: String,
+        inviterCode: String,
+        deviceAgentId: String = generateRandomAgentId(),
+        deviceInviteCode: String = generateRandomInviteCode()
+    ): Result<UserAccountEntity> {
+        val cleanPhone = normalizePhone(phone)
+        if (cleanPhone.length != 10 || !cleanPhone.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("Please enter a valid 10-digit phone number."))
+        }
+        // Check both Room database and persistent backup before anything else so a registered number can never register twice
+        val existingUser = dao.getUserByPhone(cleanPhone) ?: restoreUserFromBackupIfMissing(cleanPhone)
+        if (existingUser != null) {
+            return Result.failure(
+                DuplicatePhoneRegistrationException(
+                    phone = cleanPhone,
+                    message = "This number ($cleanPhone) is already registered. Please log in."
+                )
+            )
         }
         if (password.length < 6) {
             return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
         }
-        if (dao.getUserByPhone(cleanPhone) != null) {
-            return Result.failure(IllegalArgumentException("This phone number already exists. Please use Sign In."))
+        if (password != confirmPassword) {
+            return Result.failure(IllegalArgumentException("Passwords do not match."))
         }
         dao.clearAllLoggedIn()
-        val randomId = (100000000 + Random.nextInt(899999999)).toString()
-        val selfCode = "MXP" + Random.nextInt(10000, 99999)
+        val assignedAgentId = if (dao.getUserByAgentId(deviceAgentId) == null) {
+            deviceAgentId
+        } else {
+            generateUniqueAgentId()
+        }
+        val assignedInviteCode = if (dao.getUserCount() == 0) deviceInviteCode else generateRandomInviteCode()
         val newUser = UserAccountEntity(
             phone = cleanPhone,
             password = password,
-            agentId = randomId,
+            agentId = assignedAgentId,
             rewardRate = 3.5,
-            itokenBalance = 100.00,
+            itokenBalance = 0.0,
             todayProfit = 0.0,
             totalProfit = 0.0,
             teamCount = 0,
@@ -283,12 +246,36 @@ class MaxPayRepository(private val dao: MaxPayDao) {
             autoSelling = false,
             savePassword = true,
             isLoggedIn = true,
-            inviterCode = "DzuSw3NMN2",
-            inviteCodeSelf = selfCode
+            inviterCode = inviterCode.trim(),
+            inviteCodeSelf = assignedInviteCode
         )
         dao.insertUser(newUser)
-        seedUserRecords(cleanPhone)
+        saveUserToBackup(newUser)
         return Result.success(newUser)
+    }
+
+    suspend fun resetPassword(
+        phone: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Result<Unit> {
+        val cleanPhone = normalizePhone(phone)
+        if (cleanPhone.length != 10 || !cleanPhone.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("Enter a valid 10-digit registered phone number."))
+        }
+        if (newPassword.length < 6) {
+            return Result.failure(IllegalArgumentException("New password must be at least 6 characters."))
+        }
+        if (newPassword != confirmPassword) {
+            return Result.failure(IllegalArgumentException("Passwords do not match."))
+        }
+        val user = dao.getUserByPhone(cleanPhone)
+            ?: restoreUserFromBackupIfMissing(cleanPhone)
+            ?: return Result.failure(IllegalArgumentException("No account found for this phone number."))
+        val updated = user.copy(password = newPassword)
+        dao.updateUser(updated)
+        saveUserToBackup(updated)
+        return Result.success(Unit)
     }
 
     suspend fun rotateLiveMarketOrders(forceReset: Boolean = true) {
@@ -593,7 +580,40 @@ class MaxPayRepository(private val dao: MaxPayDao) {
     private fun nowFormatted(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
+    private suspend fun generateUniqueAgentId(): String {
+        var candidate: String
+        do {
+            candidate = generateRandomAgentId()
+        } while (dao.getUserByAgentId(candidate) != null)
+        return candidate
+    }
+
     companion object {
+        const val LEGACY_DEMO_PHONE = "9031290589"
+        const val LEGACY_SHARED_AGENT_ID = "880889012"
+        const val LEGACY_SHARED_INVITE_CODE = "MTC0ow88"
+
+        private val secureRandom = SecureRandom()
+        private val inviteChars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+
+        fun generateRandomAgentId(): String {
+            var candidate: String
+            do {
+                candidate = (100_000_000 + secureRandom.nextInt(900_000_000)).toString()
+            } while (candidate == LEGACY_SHARED_AGENT_ID)
+            return candidate
+        }
+
+        fun generateRandomInviteCode(): String {
+            var code: String
+            do {
+                code = buildString {
+                    repeat(8) { append(inviteChars[secureRandom.nextInt(inviteChars.length)]) }
+                }
+            } while (code == LEGACY_SHARED_INVITE_CODE)
+            return code
+        }
+
         val newsArticles = listOf(
             NewsArticle(
                 id = "tips",
@@ -653,20 +673,22 @@ class MaxPayRepository(private val dao: MaxPayDao) {
         val supportChannels = listOf(
             SupportChannel(
                 id = "tg_sub",
-                title = "MaxPay Online Service",
-                subtitle = "TG - Subscription Channel",
-                welcomeReply = "Welcome to MaxPay Official Announcement Channel! Buy ₹5,000 in orders to earn +210 Bonus IToken automatically."
+                title = "MaxPay Telegram Channel",
+                subtitle = "https://t.me/max_pay1",
+                welcomeReply = "Welcome to MaxPay Official Telegram Channel (https://t.me/max_pay1)! Stay updated on latest Buy rewards and offers.",
+                telegramUrl = "https://t.me/max_pay1"
             ),
             SupportChannel(
                 id = "vip",
-                title = "Personal Customer Service",
-                subtitle = "TG - VIP Service",
-                welcomeReply = "Hello VIP Agent! Share your Order No or Agent ID and our priority desk will assist you within 2 minutes."
+                title = "MaxPay 24x7 Help Desk",
+                subtitle = "@MaxPay_Help_24x7",
+                welcomeReply = "Hello Agent! Reach out to @MaxPay_Help_24x7 on Telegram anytime for 24x7 priority assistance.",
+                telegramUrl = "https://t.me/MaxPay_Help_24x7"
             ),
             SupportChannel(
                 id = "csr",
                 title = "MaxPay Online CSR",
-                subtitle = "Official Customer Service",
+                subtitle = "Official In-App Customer Service",
                 welcomeReply = "Hi! This is MaxPay Official Customer Service. How can we help with your Buy, Sell, or UPI linking today?"
             )
         )
@@ -745,13 +767,6 @@ class MaxPayRepository(private val dao: MaxPayDao) {
                 ifscCode = "KKBK0004581"
             ),
             ReceivingBankAccount(
-                id = "nsdl_ayush",
-                accountHolderName = "Ayush Mishra",
-                bankName = "NSDL Payments Bank",
-                accountNumber = "501075163588",
-                ifscCode = "NSPB0000002"
-            ),
-            ReceivingBankAccount(
                 id = "fino_priyanka",
                 accountHolderName = "Priyanka Piplani",
                 bankName = "Fino Payments Bank",
@@ -778,12 +793,93 @@ class MaxPayRepository(private val dao: MaxPayDao) {
                 bankName = "Bank of India",
                 accountNumber = "601910510001699",
                 ifscCode = "BKID0006019"
+            ),
+            ReceivingBankAccount(
+                id = "union_nazar",
+                accountHolderName = "Nazar Abbas",
+                bankName = "Union Bank of India",
+                accountNumber = "360402011010720",
+                ifscCode = "UBIN0536041"
+            ),
+            ReceivingBankAccount(
+                id = "airtel_aman",
+                accountHolderName = "Aman Jha",
+                bankName = "Airtel Payments Bank",
+                accountNumber = "87658987652",
+                ifscCode = "AIRP0000001"
+            ),
+            ReceivingBankAccount(
+                id = "boi_farhana",
+                accountHolderName = "Farhana Begum",
+                bankName = "Bank of India",
+                accountNumber = "601910110078654",
+                ifscCode = "BKID0006019"
+            ),
+            ReceivingBankAccount(
+                id = "airtel_rohini_maurya",
+                accountHolderName = "Rohini Maurya",
+                bankName = "Airtel Payments Bank",
+                accountNumber = "9540171621",
+                ifscCode = "AIRP0000001"
+            ),
+            ReceivingBankAccount(
+                id = "airtel_sachin",
+                accountHolderName = "Sachin Dwivedi",
+                bankName = "Airtel Payments Bank",
+                accountNumber = "8358873778",
+                ifscCode = "AIRP0000001"
+            ),
+            ReceivingBankAccount(
+                id = "airtel_amritansh",
+                accountHolderName = "Amritansh Singh",
+                bankName = "Airtel Payments Bank",
+                accountNumber = "6265937631",
+                ifscCode = "AIRP0000001"
+            ),
+            ReceivingBankAccount(
+                id = "canara_sumit",
+                accountHolderName = "Sumit Kumar Tiwari",
+                bankName = "Canara Bank",
+                accountNumber = "110309675670",
+                ifscCode = "CNRB0001411"
+            ),
+            ReceivingBankAccount(
+                id = "ippb_yash",
+                accountHolderName = "Yash Verma",
+                bankName = "India Post Payments Bank",
+                accountNumber = "030710153376",
+                ifscCode = "IPOS0000001"
+            ),
+            ReceivingBankAccount(
+                id = "slice_divyansh",
+                accountHolderName = "Divyansh Singh",
+                bankName = "Slice Payment Bank",
+                accountNumber = "033325226292083",
+                ifscCode = "NESF0000333"
             )
         )
 
-        fun getBankAccountForOrder(orderNo: String): ReceivingBankAccount {
-            val idx = kotlin.math.abs(orderNo.hashCode()) % receivingBankAccounts.size
-            return receivingBankAccounts[idx]
+        private fun isLargeOrderBank(bank: ReceivingBankAccount): Boolean {
+            val name = bank.bankName.lowercase(Locale.US)
+            return name.contains("fino") ||
+                name.contains("indusind") ||
+                name.contains("kotak") ||
+                name.contains("nsdl")
+        }
+
+        fun getBanksForOrderAmount(priceInr: Double): List<ReceivingBankAccount> {
+            val filtered = if (priceInr >= 2000.0) {
+                receivingBankAccounts.filter { isLargeOrderBank(it) }
+            } else {
+                receivingBankAccounts.filter { !isLargeOrderBank(it) }
+            }
+            return filtered.ifEmpty { receivingBankAccounts }
+        }
+
+        fun getBankAccountForOrder(orderNo: String, priceInr: Double = 0.0): ReceivingBankAccount {
+            val eligibleBanks = getBanksForOrderAmount(priceInr)
+            val idx = kotlin.math.abs(orderNo.hashCode()) % eligibleBanks.size
+            return eligibleBanks[idx]
         }
     }
 }

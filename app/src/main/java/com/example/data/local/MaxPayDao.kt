@@ -19,6 +19,15 @@ interface MaxPayDao {
     @Query("SELECT * FROM user_accounts WHERE phone = :phone LIMIT 1")
     suspend fun getUserByPhone(phone: String): UserAccountEntity?
 
+    @Query("SELECT * FROM user_accounts WHERE agentId = :agentId LIMIT 1")
+    suspend fun getUserByAgentId(agentId: String): UserAccountEntity?
+
+    @Query("SELECT COUNT(*) FROM user_accounts")
+    suspend fun getUserCount(): Int
+
+    @Query("DELETE FROM user_accounts WHERE phone = :phone")
+    suspend fun deleteUserByPhone(phone: String)
+
     @Query("SELECT * FROM user_accounts ORDER BY isLoggedIn DESC LIMIT 1")
     suspend fun getLastSavedUser(): UserAccountEntity?
 
@@ -79,9 +88,30 @@ interface MaxPayDao {
     @Query("UPDATE upi_accounts SET isActive = 1 WHERE userPhone = :phone")
     suspend fun activateAllUpiForUser(phone: String)
 
+    @Query("DELETE FROM upi_accounts WHERE upiId = :aplId OR upiId = :yblId")
+    suspend fun removeSpecificUpiIds(aplId: String, yblId: String)
+
     @Query("SELECT * FROM transfer_history WHERE userPhone = :phone ORDER BY createdAt DESC")
     fun observeTransferHistory(phone: String): Flow<List<TransferHistoryEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransferHistory(item: TransferHistoryEntity)
+
+    @Query("UPDATE user_accounts SET itokenBalance = 0.0, todayProfit = 0.0, totalProfit = 0.0, teamCount = 0, totalCommission = 0.0, todayDirectBuy = 0.0, todayDirectUsdt = 0.0, yesterdayCommission = 0.0, todayCommission = 0.0")
+    suspend fun resetAllUserBalancesToZero()
+
+    @Query("DELETE FROM order_history")
+    suspend fun clearAllOrderHistory()
+
+    @Query("DELETE FROM transfer_history")
+    suspend fun clearAllTransferHistory()
+
+    @Query("UPDATE upi_accounts SET usedToday = 0.0")
+    suspend fun resetAllUpiUsageToZero()
+
+    @Query("UPDATE user_accounts SET agentId = :newAgentId WHERE agentId = :legacyAgentId")
+    suspend fun replaceLegacyAgentId(legacyAgentId: String, newAgentId: String)
+
+    @Query("UPDATE user_accounts SET inviteCodeSelf = :newInviteCode WHERE inviteCodeSelf = :legacyInviteCode")
+    suspend fun replaceLegacyInviteCode(legacyInviteCode: String, newInviteCode: String)
 }

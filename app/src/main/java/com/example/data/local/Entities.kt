@@ -9,9 +9,9 @@ data class UserAccountEntity(
     val password: String,
     val agentId: String,
     val rewardRate: Double = 3.5,
-    val itokenBalance: Double = 185.84,
+    val itokenBalance: Double = 0.0,
     val todayProfit: Double = 0.0,
-    val totalProfit: Double = 350.84,
+    val totalProfit: Double = 0.0,
     val teamCount: Int = 0,
     val totalCommission: Double = 0.0,
     val todayDirectBuy: Double = 0.0,
@@ -23,8 +23,8 @@ data class UserAccountEntity(
     val autoSelling: Boolean = false,
     val savePassword: Boolean = true,
     val isLoggedIn: Boolean = false,
-    val inviterCode: String = "DzuSw3NMN2",
-    val inviteCodeSelf: String = "MTC0ow88"
+    val inviterCode: String = "",
+    val inviteCodeSelf: String = ""
 )
 
 @Entity(tableName = "market_orders")
@@ -68,7 +68,7 @@ data class UpiAccountEntity(
     val mode: String, // "BUY", "SELL"
     val isActive: Boolean = true,
     val dailyLimit: Int = 50000,
-    val usedToday: Double = 12500.0,
+    val usedToday: Double = 0.0,
     val createdAt: Long = System.currentTimeMillis()
 )
 

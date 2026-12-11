@@ -111,7 +111,7 @@ fun MineScreen(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 148.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Modern Agent Hero Card (No Login / Instant Access)
+            // Modern Agent Hero Card
             item {
                 Box(
                     modifier = Modifier
@@ -332,7 +332,7 @@ fun MineScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Instant Open-Access Mode • No Login Required",
+                        text = "Verified Agent Session • Tap for Build Info",
                         color = MaxCyanAccent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -444,7 +444,7 @@ fun MineScreen(
             title = { Text("MaxPay Pro v3.0.0", color = MaxTextPrimary) },
             text = {
                 Text(
-                    "MaxPay runs in Instant Open-Access mode with zero login screen, auto-updating live order rates (₹300–₹1,00,000), and all 10 KYC UPI partners unlocked.",
+                    "MaxPay Pro runs with authenticated agent accounts, auto-updating live order rates (₹500–₹5,000), 3.5% base reward, and all 10 KYC UPI partners unlocked.",
                     color = MaxTextSecondary
                 )
             },
@@ -463,7 +463,7 @@ fun MineScreen(
             title = { Text("Logout from MaxPay?", color = MaxTextPrimary) },
             text = {
                 Text(
-                    "You are about to log out of Agent ID ${user.agentId}. You can re-enter your workspace anytime with one tap.",
+                    "You are about to log out of Agent ID ${user.agentId}. You can sign back in anytime using your registered phone number and password.",
                     color = MaxTextSecondary
                 )
             },

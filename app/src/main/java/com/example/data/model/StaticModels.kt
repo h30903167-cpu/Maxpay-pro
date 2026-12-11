@@ -24,7 +24,8 @@ data class SupportChannel(
     val id: String,
     val title: String,
     val subtitle: String,
-    val welcomeReply: String
+    val welcomeReply: String,
+    val telegramUrl: String? = null
 )
 
 data class SupportChatMessage(

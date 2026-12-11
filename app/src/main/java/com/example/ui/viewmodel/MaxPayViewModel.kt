@@ -11,6 +11,7 @@ import com.example.data.local.TransferHistoryEntity
 import com.example.data.local.UpiAccountEntity
 import com.example.data.local.UserAccountEntity
 import com.example.data.model.SupportChatMessage
+import com.example.data.repository.DuplicatePhoneRegistrationException
 import com.example.data.repository.MaxPayRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -37,8 +38,14 @@ class MaxPayViewModel(application: Application) : AndroidViewModel(application) 
     private val _isInitializing = MutableStateFlow(true)
     val isInitializing: StateFlow<Boolean> = _isInitializing.asStateFlow()
 
-    private val _isLoggedOut = MutableStateFlow(false)
+    private val _isLoggedOut = MutableStateFlow(true)
     val isLoggedOut: StateFlow<Boolean> = _isLoggedOut.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _duplicatePhoneForLogin = MutableStateFlow<String?>(null)
+    val duplicatePhoneForLogin: StateFlow<String?> = _duplicatePhoneForLogin.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -60,7 +67,8 @@ class MaxPayViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         val dao = MaxPayDatabase.getInstance(application).maxPayDao()
-        repository = MaxPayRepository(dao)
+        val accountBackupPrefs = application.getSharedPreferences("maxpay_accounts_backup", Context.MODE_PRIVATE)
+        repository = MaxPayRepository(dao, accountBackupPrefs)
 
         currentUser = repository.loggedInUser.stateIn(
             scope = viewModelScope,
@@ -98,14 +106,32 @@ class MaxPayViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptyList()
         )
 
-        // Seed initial database & auto-enter workspace unless user explicitly logged out
+        // Migrate any legacy demo/shared data and restore active authenticated session if present
         viewModelScope.launch {
-            val explicitlyLoggedOut = prefs.getBoolean("explicitly_logged_out", false)
-            repository.ensureSeededData(allowAutoLogin = !explicitlyLoggedOut)
-            if (!explicitlyLoggedOut) {
+            val deviceAgentId = getOrCreateDeviceAgentId()
+            val deviceInviteCode = getOrCreateDeviceInviteCode()
+            val needsDemoCleanup = !prefs.getBoolean("professional_auth_v2", false)
+
+            val hasActiveUser = repository.prepareMarketplaceAndMigrate(
+                deviceAgentId = deviceAgentId,
+                deviceInviteCode = deviceInviteCode,
+                cleanupLegacyDemoAccount = needsDemoCleanup
+            )
+            if (needsDemoCleanup) {
+                prefs.edit().putBoolean("professional_auth_v2", true).apply()
+            }
+            if (!prefs.getBoolean("default_upis_removed_v1", false)) {
+                repository.removeDefaultSeededUpis()
+                prefs.edit().putBoolean("default_upis_removed_v1", true).apply()
+            }
+            if (!prefs.getBoolean("reset_all_amounts_v1", false)) {
+                repository.resetAllAmountsToZero()
+                prefs.edit().putBoolean("reset_all_amounts_v1", true).apply()
+            }
+            if (hasActiveUser) {
                 repository.loggedInUser.first { it != null }
             }
-            _isLoggedOut.value = explicitlyLoggedOut
+            _isLoggedOut.value = !hasActiveUser
             initSupportChats()
             _isInitializing.value = false
         }
@@ -149,51 +175,141 @@ class MaxPayViewModel(application: Application) : AndroidViewModel(application) 
         _snackbarMessage.value = msg
     }
 
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun clearDuplicatePhoneForLogin() {
+        _duplicatePhoneForLogin.value = null
+    }
+
+    fun getSavedPhone(): String = prefs.getString("saved_login_phone", "") ?: ""
+
+    fun getSavedPassword(): String =
+        if (prefs.getBoolean("saved_login_remember", false)) {
+            prefs.getString("saved_login_password", "") ?: ""
+        } else {
+            ""
+        }
+
+    fun isSavePasswordEnabled(): Boolean = prefs.getBoolean("saved_login_remember", false)
+
     fun logout() {
         viewModelScope.launch {
-            prefs.edit().putBoolean("explicitly_logged_out", true).apply()
             repository.logoutUser()
+            _authError.value = null
             _isLoggedOut.value = true
             _snackbarMessage.value = "Logged out successfully."
         }
     }
 
-    fun reEnterSession() {
+    private fun getOrCreateDeviceAgentId(): String {
+        val existing = prefs.getString("device_agent_id", null)
+        if (!existing.isNullOrBlank() && existing != MaxPayRepository.LEGACY_SHARED_AGENT_ID) {
+            return existing
+        }
+        val generated = MaxPayRepository.generateRandomAgentId()
+        prefs.edit().putString("device_agent_id", generated).apply()
+        return generated
+    }
+
+    private fun getOrCreateDeviceInviteCode(): String {
+        val existing = prefs.getString("device_invite_code", null)
+        if (!existing.isNullOrBlank() && existing != MaxPayRepository.LEGACY_SHARED_INVITE_CODE) {
+            return existing
+        }
+        val generated = MaxPayRepository.generateRandomInviteCode()
+        prefs.edit().putString("device_invite_code", generated).apply()
+        return generated
+    }
+
+    fun signInAgent(phone: String, password: String, savePassword: Boolean) {
         viewModelScope.launch {
-            prefs.edit().putBoolean("explicitly_logged_out", false).apply()
-            repository.quickEnterDefaultAgent()
-            repository.loggedInUser.first { it != null }
-            _isLoggedOut.value = false
-            _snackbarMessage.value = "Welcome back to MaxPay Pro!"
+            _authError.value = null
+            repository.signInAgent(
+                phone = phone,
+                password = password,
+                savePassword = savePassword,
+                deviceAgentId = getOrCreateDeviceAgentId(),
+                deviceInviteCode = getOrCreateDeviceInviteCode()
+            )
+                .onSuccess {
+                    prefs.edit()
+                        .putBoolean("saved_login_remember", savePassword)
+                        .putString("saved_login_phone", if (savePassword) it.phone else "")
+                        .putString("saved_login_password", if (savePassword) password else "")
+                        .apply()
+                    repository.loggedInUser.first { user -> user != null }
+                    _isLoggedOut.value = false
+                    _snackbarMessage.value = "Welcome back, Agent ${it.agentId}"
+                }
+                .onFailure {
+                    val msg = it.message ?: "Login failed"
+                    _authError.value = msg
+                    _snackbarMessage.value = msg
+                }
         }
     }
 
-    fun signInAgent(phone: String, password: String) {
+    fun registerNewAgent(
+        phone: String,
+        password: String,
+        confirmPassword: String,
+        inviterCode: String
+    ) {
         viewModelScope.launch {
-            repository.signInAgent(phone, password)
+            _authError.value = null
+            repository.registerAgent(
+                phone = phone,
+                password = password,
+                confirmPassword = confirmPassword,
+                inviterCode = inviterCode,
+                deviceAgentId = getOrCreateDeviceAgentId(),
+                deviceInviteCode = getOrCreateDeviceInviteCode()
+            )
                 .onSuccess {
-                    prefs.edit().putBoolean("explicitly_logged_out", false).apply()
-                    repository.loggedInUser.first { it != null }
+                    prefs.edit()
+                        .putBoolean("saved_login_remember", true)
+                        .putString("saved_login_phone", it.phone)
+                        .putString("saved_login_password", password)
+                        .apply()
+                    repository.loggedInUser.first { user -> user != null }
                     _isLoggedOut.value = false
-                    _snackbarMessage.value = "Signed in as Agent ${it.agentId}"
+                    _snackbarMessage.value = "Registration complete! Agent ID: ${it.agentId}"
                 }
-                .onFailure {
-                    _snackbarMessage.value = it.message ?: "Sign in failed"
+                .onFailure { err ->
+                    val msg = err.message ?: "Registration failed"
+                    if (err is DuplicatePhoneRegistrationException) {
+                        _duplicatePhoneForLogin.value = err.phone
+                        _authError.value = "Number ${err.phone} is already registered. Please log in with your password."
+                        _snackbarMessage.value = "Number ${err.phone} is already registered. Please log in."
+                    } else {
+                        _authError.value = msg
+                        _snackbarMessage.value = msg
+                    }
                 }
         }
     }
 
-    fun registerNewAgent(phone: String, password: String) {
+    fun resetPassword(
+        phone: String,
+        newPassword: String,
+        confirmPassword: String,
+        onSuccess: () -> Unit
+    ) {
         viewModelScope.launch {
-            repository.registerAgent(phone, password)
+            repository.resetPassword(phone, newPassword, confirmPassword)
                 .onSuccess {
-                    prefs.edit().putBoolean("explicitly_logged_out", false).apply()
-                    repository.loggedInUser.first { it != null }
-                    _isLoggedOut.value = false
-                    _snackbarMessage.value = "New Agent account created! +100 IToken"
+                    if (prefs.getString("saved_login_phone", "") == phone.trim() &&
+                        prefs.getBoolean("saved_login_remember", false)
+                    ) {
+                        prefs.edit().putString("saved_login_password", newPassword).apply()
+                    }
+                    _snackbarMessage.value = "Password updated. You can now log in."
+                    onSuccess()
                 }
                 .onFailure {
-                    _snackbarMessage.value = it.message ?: "Account creation failed"
+                    _snackbarMessage.value = it.message ?: "Password reset failed"
                 }
         }
     }
